@@ -31,7 +31,8 @@ public sealed class Shaper : IDisposable
     private readonly Stopwatch _sw = Stopwatch.StartNew();
     private volatile bool _run;
     private long _lastJsonMs = -100000;
-    private double _qP;
+    private double _qw = 1, _qx, _qy, _qz;
+    private bool _qInit;
 
     private volatile bool _collect;
     private int _cn;
@@ -118,12 +119,25 @@ public sealed class Shaper : IDisposable
             double n = Math.Sqrt(w*w + x*x + y*y + z*z);
             if (n < 1e-6) continue;
             w /= n; x /= n; y /= n; z /= n;
-            double yaw = Math.Atan2(2*(w*z + x*y), 1 - 2*(y*y + z*z)) * 180/Math.PI;
-            double pitch = Math.Asin(Math.Clamp(2*(w*y - z*x), -1, 1)) * 180/Math.PI;
-            double roll = Math.Atan2(2*(w*x + y*z), 1 - 2*(x*x + y*y)) * 180/Math.PI;
-            _qP += (pitch - _qP) * 0.25;
-            Push(yaw, _qP, -roll);
-        }
+
+            if (!_qInit) { _qw = w; _qx = x; _qy = y; _qz = z; _qInit = true; }
+            else
+            {
+                double dot = w*_qw + x*_qx + y*_qy + z*_qz;
+                double sg = dot < 0 ? -1.0 : 1.0;
+                const double A = 0.18;
+                _qw += (w*sg - _qw) * A;
+                _qx += (x*sg - _qx) * A;
+                _qy += (y*sg - _qy) * A;
+                _qz += (z*sg - _qz) * A;
+                double m = Math.Sqrt(_qw*_qw + _qx*_qx + _qy*_qy + _qz*_qz);
+                if (m > 1e-9) { _qw /= m; _qx /= m; _qy /= m; _qz /= m; }
+            }
+
+            double yaw = Math.Atan2(2*(_qw*_qz + _qx*_qy), 1 - 2*(_qy*_qy + _qz*_qz)) * 180/Math.PI;
+            double pitch = Math.Asin(Math.Clamp(2*(_qw*_qy - _qz*_qx), -1, 1)) * 180/Math.PI;
+            double roll = Math.Atan2(2*(_qw*_qx + _qy*_qz), 1 - 2*(_qx*_qx + _qy*_qy)) * 180/Math.PI;
+            Push(yaw, pitch, -roll);        }
     }
 
     private static (double, double, double, double)? ParseQuat(string s)

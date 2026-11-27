@@ -112,7 +112,7 @@ public sealed class MainForm : Form
     private void ApplyLanguage()
     {
         SuspendLayout();
-        Text = S("AirPods 头瞄 for OpenTrack  v1.3", "AirPods Head Tracker for OpenTrack  v1.3");
+        Text = S("AirPods 头瞄 for OpenTrack  v1.5", "AirPods Head Tracker for OpenTrack  v1.5");
         _header.Text = S("AirPods → OpenTrack   头瞄转发工具", "AirPods -> OpenTrack   head tracker bridge");
         _btnCheck.Text = S("一键检查", "Check");
         _btnInstall.Text = S("安装驱动", "Install driver");
