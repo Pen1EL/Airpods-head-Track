@@ -1,6 +1,7 @@
 ﻿using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 
 namespace AirPodsTracker;
 
@@ -12,47 +13,37 @@ public sealed class Profile
     public double PitchMax = 25, PitchGain = 0.80;
     public double RollMax = 0, RollGain = 0;
     public double Smooth = 0.60, Deadzone = 0;
-
     public override string ToString() => Label;
-
     public static Profile Ets2 => new();
-    public static Profile Msfs => new()
-    {
-        Key = "flight", Label = "X-Plane / MSFS / DCS",
-        YawMax = 180, YawGain = 1.6, PitchMax = 85, PitchGain = 1.5,
-        RollMax = 45, RollGain = 1.0, Smooth = 0.75, Deadzone = 0.8
-    };
-    public static Profile Raw => new()
-    {
-        Key = "raw", Label = "raw (no shaping)",
-        YawMax = 180, YawGain = 1.0, PitchMax = 85, PitchGain = 1.0,
-        RollMax = 45, RollGain = -1.0, Smooth = 1.0, Deadzone = 0
-    };
+    public static Profile Msfs => new() { Key="flight", Label="X-Plane / MSFS / DCS", YawMax=180, YawGain=1.6, PitchMax=85, PitchGain=1.5, RollMax=45, RollGain=-1.0, Smooth=0.82, Deadzone=0 };
+    public static Profile Raw => new() { Key="raw", Label="raw (no shaping)", YawMax=180, YawGain=1.0, PitchMax=85, PitchGain=1.0, RollMax=45, RollGain=-1.0, Smooth=1.0, Deadzone=0 };
 }
 
 public sealed class Shaper : IDisposable
 {
     private struct S { public double T, Y, P, R; }
-
-    private readonly UdpClient _in;
+    private readonly UdpClient _in;      // 4243 binary (fallback)
+    private UdpClient? _json;            // 4244 quaternion
     private readonly UdpClient _out = new();
     private readonly object _lock = new();
-    private readonly S[] _buf = new S[8];
+    private readonly S[] _buf = new S[16];
     private int _bufCount;
     private readonly Stopwatch _sw = Stopwatch.StartNew();
     private volatile bool _run;
+    private long _lastJsonMs = -100000;
+    private double _qP;
 
     private volatile bool _collect;
     private int _cn;
-    private double _sy, _sp, _sr;
-    private double _tOffY, _tOffP, _tOffR;
-    private double _offY, _offP, _offR;
+    private double _sy, _sp, _sr, _tOffY, _tOffP, _tOffR, _offY, _offP, _offR;
 
     public Profile Profile = Profile.Ets2;
     public bool InvertYaw, InvertPitch, InvertRoll;
     public bool AutoCenter = true;
     public double JitterBufferMs = 80;
     public double OutHz = 100;
+    public bool UsingQuaternion => Environment.TickCount64 - _lastJsonMs < 500;
+    public string Source => UsingQuaternion ? "quaternion" : "euler";
 
     public double OutYaw { get; private set; }
     public double OutPitch { get; private set; }
@@ -65,94 +56,123 @@ public sealed class Shaper : IDisposable
     {
         _in = new UdpClient(new IPEndPoint(IPAddress.Loopback, inPort));
         try { _in.Client.ReceiveBufferSize = 1 << 20; } catch { }
+        try
+        {
+            _json = new UdpClient(new IPEndPoint(IPAddress.Loopback, inPort + 1));
+            _json.Client.ReceiveBufferSize = 1 << 20;
+        }
+        catch { _json = null; }
         _collect = AutoCenter;
     }
 
-    public void Recenter()
-    {
-        _cn = 0; _sy = _sp = _sr = 0; _collect = true; AutoCenter = true;
-    }
+    public void Recenter() { _cn = 0; _sy = _sp = _sr = 0; _collect = true; AutoCenter = true; }
 
     public void Start()
     {
         _run = true;
-        new Thread(Recv) { IsBackground = true }.Start();
+        new Thread(RecvBinary) { IsBackground = true }.Start();
+        if (_json != null) new Thread(RecvJson) { IsBackground = true }.Start();
         new Thread(Out) { IsBackground = true }.Start();
     }
 
-    private void Recv()
+    private void Push(double y, double p, double r)
+    {
+        if (InvertYaw) y = -y;
+        if (InvertPitch) p = -p;
+        if (InvertRoll) r = -r;
+        lock (_lock)
+        {
+            if (_bufCount == _buf.Length) { Array.Copy(_buf, 1, _buf, 0, _buf.Length - 1); _bufCount--; }
+            _buf[_bufCount++] = new S { T = _sw.Elapsed.TotalSeconds, Y = y, P = p, R = r };
+        }
+        if (_collect)
+        {
+            _sy += y; _sp += p; _sr += r;
+            if (++_cn >= 25) { _tOffY = _sy/25; _tOffP = _sp/25; _tOffR = _sr/25; _collect = false; }
+        }
+    }
+
+    private void RecvBinary()
     {
         while (_run)
         {
             byte[] d;
-            try { IPEndPoint? ep = null; d = _in.Receive(ref ep!); }
-            catch { break; }
+            try { IPEndPoint? ep = null; d = _in.Receive(ref ep!); } catch { break; }
             if (d.Length != 48) continue;
-            double y = BitConverter.ToDouble(d, 24);
-            double p = BitConverter.ToDouble(d, 32);
-            double r = BitConverter.ToDouble(d, 40);
-            if (InvertYaw) y = -y;
-            if (InvertPitch) p = -p;
-            if (InvertRoll) r = -r;
-
-            lock (_lock)
-            {
-                if (_bufCount == _buf.Length)
-                {
-                    Array.Copy(_buf, 1, _buf, 0, _buf.Length - 1);
-                    _bufCount--;
-                }
-                _buf[_bufCount++] = new S { T = _sw.Elapsed.TotalSeconds, Y = y, P = p, R = r };
-            }
-
-            if (_collect)
-            {
-                _sy += y; _sp += p; _sr += r;
-                if (++_cn >= 25)
-                {
-                    _tOffY = _sy / 25; _tOffP = _sp / 25; _tOffR = _sr / 25;
-                    _collect = false;
-                }
-            }
+            if (UsingQuaternion) continue;   // quaternion stream is live, ignore euler
+            Push(BitConverter.ToDouble(d, 24), BitConverter.ToDouble(d, 32), BitConverter.ToDouble(d, 40));
         }
+    }
+
+    private void RecvJson()
+    {
+        while (_run)
+        {
+            byte[] d;
+            try { IPEndPoint? ep = null; d = _json!.Receive(ref ep!); } catch { break; }
+            var text = Encoding.UTF8.GetString(d);
+            var q = ParseQuat(text);
+            if (q == null) continue;
+            _lastJsonMs = Environment.TickCount64;
+            var (w, x, y, z) = q.Value;
+            double n = Math.Sqrt(w*w + x*x + y*y + z*z);
+            if (n < 1e-6) continue;
+            w /= n; x /= n; y /= n; z /= n;
+            double yaw = Math.Atan2(2*(w*z + x*y), 1 - 2*(y*y + z*z)) * 180/Math.PI;
+            double pitch = Math.Asin(Math.Clamp(2*(w*y - z*x), -1, 1)) * 180/Math.PI;
+            double roll = Math.Atan2(2*(w*x + y*z), 1 - 2*(x*x + y*y)) * 180/Math.PI;
+            _qP += (pitch - _qP) * 0.25;
+            Push(yaw, _qP, -roll);
+        }
+    }
+
+    private static (double, double, double, double)? ParseQuat(string s)
+    {
+        int i = s.IndexOf("\"quaternion\"", StringComparison.Ordinal);
+        if (i < 0) return null;
+        i = s.IndexOf('[', i);
+        if (i < 0) return null;
+        int j = s.IndexOf(']', i);
+        if (j < 0) return null;
+        var parts = s.Substring(i + 1, j - i - 1).Split(',');
+        if (parts.Length < 4) return null;
+        if (!double.TryParse(parts[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var w)) return null;
+        if (!double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var x)) return null;
+        if (!double.TryParse(parts[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var y)) return null;
+        if (!double.TryParse(parts[3], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var z)) return null;
+        return (w, x, y, z);
     }
 
     private void Out()
     {
         var remote = new IPEndPoint(IPAddress.Loopback, 4242);
         var sw = Stopwatch.StartNew();
-        long lastCount = 0;
-        double lastT = 0, acc = 0;
-        double period = 1.0 / Math.Max(30, OutHz);
+        long lastCount = 0; double lastT = 0;
         var buf = new byte[48];
 
         while (_run)
         {
-            double now = _sw.Elapsed.TotalSeconds;
-            double rt = now - JitterBufferMs / 1000.0;
+            double rt = _sw.Elapsed.TotalSeconds - JitterBufferMs / 1000.0;
             double y, p, r;
             lock (_lock)
             {
                 if (_bufCount == 0) { Thread.Sleep(2); continue; }
-                if (_bufCount == 1) { var a = _buf[_bufCount - 1]; y = a.Y; p = a.P; r = a.R; }
+                if (_bufCount == 1) { var a = _buf[0]; y = a.Y; p = a.P; r = a.R; }
                 else
                 {
                     int i = _bufCount - 2;
                     while (i > 0 && _buf[i].T > rt) i--;
                     var s0 = _buf[i];
                     var s1 = _buf[Math.Min(i + 1, _bufCount - 1)];
+                    if (rt > _buf[_bufCount - 1].T) { s0 = _buf[_bufCount - 1]; s1 = s0; }
                     double span = s1.T - s0.T;
                     double f = span > 1e-6 ? Math.Clamp((rt - s0.T) / span, 0, 1) : 1;
-                    if (s0.T > rt) f = 0;
-                    // if render time is past the newest sample, hold the newest (no wild extrapolation)
-                    if (rt > _buf[_bufCount - 1].T) { s0 = _buf[_bufCount - 1]; s1 = s0; f = 0; }
                     y = s0.Y + (s1.Y - s0.Y) * f;
                     p = s0.P + (s1.P - s0.P) * f;
                     r = s0.R + (s1.R - s0.R) * f;
                 }
             }
 
-            // ramp the recenter offset so the view glides instead of jumping
             _offY += (_tOffY - _offY) * 0.12;
             _offP += (_tOffP - _offP) * 0.12;
             _offR += (_tOffR - _offR) * 0.12;
@@ -173,20 +193,13 @@ public sealed class Shaper : IDisposable
 
             Packets++;
             double t = sw.Elapsed.TotalSeconds;
-            if (t - lastT >= 1.0)
-            {
-                Hz = (Packets - lastCount) / (t - lastT);
-                lastCount = Packets; lastT = t;
-            }
-
-            acc += period;
-            double next = _sw.Elapsed.TotalSeconds;
-            double sleepMs = (_sw.Elapsed.TotalSeconds + period - next) * 1000;
-            Thread.Sleep((int)Math.Clamp(sleepMs, 1, 20));
+            if (t - lastT >= 1.0) { Hz = (Packets - lastCount) / (t - lastT); lastCount = Packets; lastT = t; }
+            Thread.Sleep(6);
         }
     }
 
-    private static double Wrap(double d){ while (d > 180) d -= 360; while (d < -180) d += 360; return d; }
+    private static double Wrap(double d) { while (d > 180) d -= 360; while (d < -180) d += 360; return d; }
+
     private static double Shape(double input, double gain, double maxAbs, double deadzone)
     {
         if (maxAbs <= 0) return 0;
@@ -202,6 +215,7 @@ public sealed class Shaper : IDisposable
     {
         _run = false;
         try { _in.Dispose(); } catch { }
+        try { _json?.Dispose(); } catch { }
         try { _out.Dispose(); } catch { }
     }
 }

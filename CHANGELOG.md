@@ -29,3 +29,18 @@
 - 欧卡·美卡 / X-Plane·MSFS·DCS / 原始 三种曲线
 - 自动检测 + 一键安装 MagicAAP 驱动（SHA-256 校验）
 - 动态端口，修复 4243 冲突闪退
+
+## v1.5 — 四元数姿态解算 / Quaternion pose path
+
+### Added
+- **四元数通路（4244 JSON）**：优先使用桥接输出的 `quaternion`，pitch 由 `asin` 直接解出，
+  不再从 `yprDegrees` 取，修掉「转头时视角自动低头」（欧拉角串轴）
+- 自动回落：`[euler]` / `[quaternion]` 显示在底部状态行，500ms 内没有 JSON 就自动退回欧拉角
+- **歪头反转**勾选框（两条通路的 roll 符号相反，交由用户定）
+
+### Changed
+- pitch 单独低通（α=0.25），压掉 `asin` 放大的传感器噪声；yaw 保持原始响应
+
+### Known issues
+- 仍有轻微抖动
+- 仅验证 AirPods Pro 3

@@ -16,6 +16,7 @@ public sealed class MainForm : Form
     private readonly CheckBox _invYaw = new();
     private readonly CheckBox _invPitch = new();
     private readonly CheckBox _autoCenter = new();
+    private readonly CheckBox _invRoll = new();
     private readonly Button _btnCheck = new();
     private readonly Button _btnInstall = new();
     private readonly Button _btnStart = new();
@@ -66,6 +67,9 @@ public sealed class MainForm : Form
         _autoCenter.SetBounds(450, 604, 110, 24);
         _autoCenter.AutoSize = true;
         _autoCenter.Checked = true;
+        _invRoll.SetBounds(556, 604, 100, 24);
+        _invRoll.AutoSize = true;
+        _invRoll.Checked = true;
         _btnLang.SetBounds(820, 598, 86, 30);
 
         _btnCheck.SetBounds(14, 646, 100, 32);
@@ -79,7 +83,7 @@ public sealed class MainForm : Form
         _btnCenter.SetBounds(846, 646, 66, 32);
 
         Controls.AddRange(new Control[] { _header, _lblChecks, _lblState, _gauge, _log,
-            _profile, _invYaw, _invPitch, _autoCenter, _btnLang,
+            _profile, _invYaw, _invPitch, _autoCenter, _invRoll, _btnLang,
             _btnCheck, _btnInstall, _btnStart, _btnStop, _btnHelp, _btnOtrk, _btnReboot, _btnCenter });
 
         _btnCheck.Click += (_, _) => RunChecks();
@@ -94,6 +98,7 @@ public sealed class MainForm : Form
         _invYaw.CheckedChanged += (_, _) => { if (_shaper != null) _shaper.InvertYaw = _invYaw.Checked; };
         _invPitch.CheckedChanged += (_, _) => { if (_shaper != null) _shaper.InvertPitch = _invPitch.Checked; };
         _profile.SelectedIndexChanged += (_, _) => ApplyScale();
+        _invRoll.CheckedChanged += (_, _) => { if (_shaper != null) _shaper.InvertRoll = _invRoll.Checked; };
 
         _timer.Interval = 200;
         _timer.Tick += (_, _) => UpdateTelemetry();
@@ -121,6 +126,7 @@ public sealed class MainForm : Form
         _invYaw.Text = S("左右反转", "invert L/R");
         _invPitch.Text = S("上下反转", "invert U/D");
         _autoCenter.Text = S("自动归零", "auto center");
+        _invRoll.Text = S("歪头反转", "invert roll");
         var sel = _profile.SelectedIndex;
         _profile.Items.Clear();
         var e2 = Profile.Ets2; e2.Label = S("欧卡/美卡（ETS2/ATS）", "ETS2 / ATS (truck)");
@@ -254,7 +260,7 @@ public sealed class MainForm : Form
                 Log(S("桥接端口 ", "bridge port ") + hop);
                 _bridge = Program.StartBridge(hop.ToString(), Log);
                 Thread.Sleep(1500);
-                _shaper = new Shaper(hop) { Profile = prof, InvertYaw = invY, InvertPitch = invP, AutoCenter = ac };
+                _shaper = new Shaper(hop) { Profile = prof, InvertYaw = invY, InvertPitch = invP, InvertRoll = _invRoll.Checked, AutoCenter = ac };
                 _shaper.Start();
                 Log(S("运行中：", "running: ") + prof.Label);
                 State(S("运行中（OpenTrack 监听 4242）—— 勾选反转可实时生效", "running -> 4242 (toggles apply live)"));
@@ -294,7 +300,7 @@ public sealed class MainForm : Form
         string state = (s.Packets == 0 && s.Hz < 0.5)
             ? S("没有数据：耳机戴了吗？连上了吗？iPhone 是否占着？", "no data - worn? connected?")
             : (s.Centered ? S("已标定", "centered") : S("标定中（朝正前方看）", "centering"));
-        _gauge.SetValues(s.OutYaw, s.OutPitch, s.OutRoll, s.Hz, state);
+        _gauge.SetValues(s.OutYaw, s.OutPitch, s.OutRoll, s.Hz, state + "  [" + s.Source + "]");
     }
 
     private void Reboot()
