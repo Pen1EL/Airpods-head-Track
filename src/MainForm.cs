@@ -95,7 +95,7 @@ public sealed class MainForm : Form
         _invPitch.CheckedChanged += (_, _) => { if (_shaper != null) _shaper.InvertPitch = _invPitch.Checked; };
         _profile.SelectedIndexChanged += (_, _) => ApplyScale();
 
-        _timer.Interval = 50;
+        _timer.Interval = 200;
         _timer.Tick += (_, _) => UpdateTelemetry();
         _timer.Start();
         ApplyLanguage();
